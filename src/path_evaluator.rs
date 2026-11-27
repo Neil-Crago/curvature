@@ -1,7 +1,7 @@
 /// Path evaluator module: evaluates paths based on curvature signals.
 /// Defines structures and methods for computing path metrics.
 /// Aggregate path metrics computed from a curvature signal.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PathMetrics {
     /// Total path length traversed.
     pub length: f64,
@@ -13,43 +13,89 @@ pub struct PathMetrics {
     pub y: Vec<f64>,
 }
 
+/// Errors produced while evaluating a trajectory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathError {
+    /// The time step must be finite and positive.
+    InvalidTimeStep,
+    /// A curvature sample is non-finite.
+    NonFiniteCurvature,
+}
+
+impl std::fmt::Display for PathError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidTimeStep => write!(f, "time step must be finite and positive"),
+            Self::NonFiniteCurvature => write!(f, "curvature samples must be finite"),
+        }
+    }
+}
+
+impl std::error::Error for PathError {}
+
 /// Simple trajectory evaluator that projects curvature into a 2D path.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrajectoryPath {
-    /// Optional z-bias, exposed for future trajectory extensions.
+    /// Reserved z-axis bias retained for compatibility; not applied in 2D evaluation.
     pub dz_dt: f64,
 }
 
 impl TrajectoryPath {
-    /// Evaluate a curvature-driven trajectory over a time step.
+    /// Evaluate a trajectory, returning empty metrics for invalid input.
+    ///
+    /// Prefer [`TrajectoryPath::try_evaluate`] for explicit validation.
     pub fn evaluate(&self, curvature: &[f64], dt: f64) -> PathMetrics {
-        let mut theta = Vec::with_capacity(curvature.len());
+        self.try_evaluate(curvature, dt).unwrap_or(PathMetrics {
+            length: 0.0,
+            manhattan_distance: 0.0,
+            x: Vec::new(),
+            y: Vec::new(),
+        })
+    }
+
+    /// Evaluate a curvature-driven trajectory over a positive time step.
+    pub fn try_evaluate(&self, curvature: &[f64], dt: f64) -> Result<PathMetrics, PathError> {
+        if !dt.is_finite() || dt <= 0.0 {
+            return Err(PathError::InvalidTimeStep);
+        }
+        if curvature.iter().any(|value| !value.is_finite()) {
+            return Err(PathError::NonFiniteCurvature);
+        }
+
         let mut x = Vec::with_capacity(curvature.len());
         let mut y = Vec::with_capacity(curvature.len());
 
         let mut angle = 0.0;
         let mut px = 0.0;
         let mut py = 0.0;
+        let mut length = 0.0;
 
         for &k in curvature {
             angle += k * dt;
-            px += angle.cos() * dt;
-            py += angle.sin() * dt;
+            let dx = angle.cos() * dt;
+            let dy = angle.sin() * dt;
+            px += dx;
+            py += dy;
+            length += dx.hypot(dy);
 
-            theta.push(angle);
             x.push(px);
             y.push(py);
         }
 
-        let length = curvature.len() as f64 * dt;
-        let dx = x.last().unwrap_or(&0.0) - x.first().unwrap_or(&0.0);
-        let dy = y.last().unwrap_or(&0.0) - y.first().unwrap_or(&0.0);
-        let manhattan = dx.abs() + dy.abs();
+        let manhattan =
+            x.last().copied().unwrap_or(0.0).abs() + y.last().copied().unwrap_or(0.0).abs();
 
-        PathMetrics {
+        Ok(PathMetrics {
             length,
             manhattan_distance: manhattan,
             x,
             y,
-        }
+        })
+    }
+}
+
+impl crate::core::PathEvaluator for TrajectoryPath {
+    fn evaluate(&self, signal: &[f64], dt: f64) -> PathMetrics {
+        self.evaluate(signal, dt)
     }
 }

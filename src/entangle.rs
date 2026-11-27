@@ -16,15 +16,26 @@ pub enum SemanticDomain {
 }
 
 /// Describes the interaction between two semantic domains.
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Coupling {
     /// Effective interaction strength.
-    _strength: f64,
+    pub strength: f64,
     /// Phase offset between domains.
-    _phase_shift: f64,
+    pub phase_shift: f64,
+}
+
+impl Coupling {
+    /// Construct a coupling strength and phase offset.
+    pub fn new(strength: f64, phase_shift: f64) -> Self {
+        Self {
+            strength,
+            phase_shift,
+        }
+    }
 }
 
 /// A simple in-memory map of domain-to-domain coupling values.
+#[derive(Debug, Default)]
 pub struct SimpleEntangleMap {
     map: HashMap<(SemanticDomain, SemanticDomain), Coupling>,
 }
@@ -43,13 +54,19 @@ impl EntangleMap for SimpleEntangleMap {
         self.map
             .get(&(a.clone(), b.clone()))
             .cloned()
-            .unwrap_or(Coupling {
-                _strength: 0.0,
-                _phase_shift: 0.0,
-            })
+            .unwrap_or(Coupling::new(0.0, 0.0))
     }
 
     fn update_coupling(&mut self, a: &SemanticDomain, b: &SemanticDomain, delta: Coupling) {
         self.map.insert((a.clone(), b.clone()), delta);
+    }
+}
+
+impl SimpleEntangleMap {
+    /// Create an empty coupling map.
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            map: HashMap::with_capacity(capacity),
+        }
     }
 }

@@ -3,6 +3,7 @@
 /// This module defines traits and implementations for triggering coherence
 /// pulses based on entropy thresholds.
 use crate::resonance::EntangleMap;
+use coheron::CoheronError;
 use coheron::traits::BeliefTensor;
 
 /// A coherence pulse triggers when a belief exceeds an entropy threshold.
@@ -12,9 +13,9 @@ where
     E: EntangleMap,
 {
     /// Trigger a coherence intervention for the given belief and entanglement map.
-    fn trigger(&mut self, belief: &mut B, entanglement: &mut E);
+    fn trigger(&mut self, belief: &mut B, entanglement: &mut E) -> Result<(), CoheronError>;
     /// Determine whether the coherence pulse should fire for the provided belief.
-    fn should_trigger(&self, belief: &B) -> bool;
+    fn should_trigger(&self, belief: &B) -> Result<bool, CoheronError>;
 }
 
 /// A simple entropy-driven coherence pulse implementation.
@@ -28,16 +29,12 @@ where
     B: BeliefTensor,
     E: EntangleMap,
 {
-    fn should_trigger(&self, belief: &B) -> bool {
-        belief.entropy() > self.threshold
+    fn should_trigger(&self, belief: &B) -> Result<bool, CoheronError> {
+        Ok(belief.entropy()? > self.threshold)
     }
 
-    fn trigger(&mut self, belief: &mut B, _entanglement: &mut E) {
-        // Crude recoherence: reduce entropy artificially
-        println!(
-            "🔁 Coherence pulse triggered: entropy {:.2}",
-            belief.entropy()
-        );
-        // Optional: reset variance, amplify signal, reweight entanglement
+    fn trigger(&mut self, _belief: &mut B, _entanglement: &mut E) -> Result<(), CoheronError> {
+        // This experimental pulse is intentionally an observation point only.
+        Ok(())
     }
 }

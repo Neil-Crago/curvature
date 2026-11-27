@@ -1,20 +1,21 @@
 [package]
 name = "curvature"
 authors = ["Neil Crago"]
-version = "0.1.5"
+version = "0.2.0"
 edition = "2024"
 description = "Curvature estimation, resonance analysis, and signal fusion primitives for sparse or noisy data."
-license = "MIT"
-repository = "https://github.com/NeilCrago/curvature"
-homepage = "https://github.com/NeilCrago/curvature"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Neil-Crago/curvature"
 readme = "README.md"
 keywords = ["mathematics", "curvature", "signal-processing", "wavelet", "resonance"]
 categories = ["science", "mathematics", "algorithms"]
 documentation = "https://docs.rs/curvature"
-rust-version = "1.85"
+rust-version = "1.100.0"
 
 [dependencies]
-coheron = "0.1.5"
-ndarray = "0.15.6"
-omni-wave = "0.2.1"
-rand = "0.10.1"
+coheron = { version = "0.2.0", optional = true }
+rand = { version = "0.10.2", optional = true }
+
+[features]
+default = []
+experimental-semantic = ["dep:coheron", "dep:rand"]

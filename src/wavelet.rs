@@ -1,27 +1,23 @@
-use ndarray::ArrayViewMut1;
-/// Wavelet transform and fusion module.
-/// Provides traits and implementations for wavelet decomposition,
-/// reconstruction, and fusion strategies.
-use omni_wave::*;
+//! Wavelet transform and fusion module.
+//! Provides traits and implementations for wavelet decomposition,
+//! reconstruction, and fusion strategies.
 
-/// Compute a Haar-transform approximation of the input signal.
+/// Compute one normalized Haar level, preserving an odd trailing sample.
 pub fn haar_transform(signal: &[f64]) -> Vec<f64> {
-    let wavelet = wavelet::HAAR;
-    let signal_len = signal.len();
-    let buffer_len = signal_len + wavelet.window_size() - 2;
+    let mut approximation = Vec::with_capacity(signal.len().div_ceil(2));
+    let mut detail = Vec::with_capacity(signal.len() / 2);
+    let scale = std::f64::consts::FRAC_1_SQRT_2;
 
-    // Convert signal to f32
-    let mut signal_f32: Vec<f32> = signal.iter().map(|&x| x as f32).collect();
-    let mut buffer_f32 = vec![0f32; buffer_len];
-
-    // Convert Vec<f32> to ArrayViewMut1<f32> as required by omni_wave
-    let signal_view = ArrayViewMut1::from_shape(signal_f32.len(), &mut signal_f32[..]).unwrap();
-    let buffer_view = ArrayViewMut1::from_shape(buffer_f32.len(), &mut buffer_f32[..]).unwrap();
-
-    decompose(signal_view, buffer_view, wavelet);
-
-    // Convert result back to f64
-    signal_f32.iter().map(|&x| x as f64).collect()
+    let (pairs, remainder) = signal.as_chunks::<2>();
+    for pair in pairs {
+        approximation.push((pair[0] + pair[1]) * scale);
+        detail.push((pair[0] - pair[1]) * scale);
+    }
+    if let Some(last) = remainder.first() {
+        approximation.push(*last);
+    }
+    approximation.extend(detail);
+    approximation
 }
 
 /// A WaveletTransform must satisfy:
@@ -44,11 +40,34 @@ pub trait WaveletTransform {
 }
 
 /// A simple signal wrapper around a vector of sample values.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Signal(Vec<f64>);
 
+impl Signal {
+    /// Wrap sample values in a transform signal.
+    pub fn new(values: Vec<f64>) -> Self {
+        Self(values)
+    }
+
+    /// Borrow the sample values.
+    pub fn as_slice(&self) -> &[f64] {
+        &self.0
+    }
+
+    /// Consume the wrapper and return its sample values.
+    pub fn into_vec(self) -> Vec<f64> {
+        self.0
+    }
+}
+
+impl From<Vec<f64>> for Signal {
+    fn from(values: Vec<f64>) -> Self {
+        Self::new(values)
+    }
+}
+
 /// Haar coefficients split into approximation and detail terms.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Coefficients {
     /// Approximation coefficients.
     pub approximation: Vec<f64>,
@@ -57,13 +76,39 @@ pub struct Coefficients {
 }
 
 /// Failures returned by transform operations.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TransformError {
     /// Signal length is incompatible with the transform.
     InvalidLength,
     /// Reconstruction could not be completed.
     ReconstructionFailed,
+    /// A smoothing threshold is non-finite or negative.
+    InvalidThreshold,
+    /// A transform sample is non-finite.
+    InvalidSample,
+    /// A custom transform name is not registered.
+    UnknownCustomTransform(String),
 }
+
+impl std::fmt::Display for TransformError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidLength => write!(f, "signal length is incompatible with this transform"),
+            Self::ReconstructionFailed => {
+                write!(f, "coefficients cannot be reconstructed as a signal")
+            }
+            Self::InvalidThreshold => {
+                write!(f, "smoothing threshold must be finite and non-negative")
+            }
+            Self::InvalidSample => write!(f, "transform samples must be finite"),
+            Self::UnknownCustomTransform(name) => {
+                write!(f, "unknown custom transform {name:?}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for TransformError {}
 
 /// Haar wavelet implementation.
 pub struct HaarWavelet;
@@ -115,9 +160,13 @@ impl WaveletTransform for HaarWavelet {
 pub enum WaveletBasis {
     /// Standard Haar basis.
     Haar,
-    /// Daubechies basis with the given filter order.
+    /// Historical filter selection name with the given moving-average order.
+    ///
+    /// This does not implement the Daubechies wavelet family.
     Daubechies(u8),
-    /// Biorthogonal basis using analysis and synthesis orders.
+    /// Historical filter selection name using analysis and synthesis windows.
+    ///
+    /// This does not implement a biorthogonal wavelet family.
     Biorthogonal(u8, u8),
     /// User-defined or experimental basis name.
     Custom(String),
@@ -227,8 +276,8 @@ impl WaveletFusionStrategy for EntropyWeightedFusion {
     fn score_basis(basis: &WaveletBasis, signal: &[f64], _context: &FusionContext) -> f64 {
         let coeffs = match basis {
             WaveletBasis::Haar => haar_transform(signal),
-            WaveletBasis::Daubechies(order) => daubechies_transform(signal, *order),
-            WaveletBasis::Biorthogonal(a, s) => biorthogonal_transform(signal, *a, *s),
+            WaveletBasis::Daubechies(order) => moving_average_transform(signal, *order),
+            WaveletBasis::Biorthogonal(a, s) => dual_window_average(signal, *a, *s),
             WaveletBasis::Custom(name) => custom_transform(signal, name),
         };
         let entropy = compute_entropy(&coeffs);
@@ -260,54 +309,12 @@ pub fn compute_entropy(coeffs: &[f64]) -> f64 {
         .sum()
 }
 
-/*
-/// Decomposes a signal using the specified wavelet basis.
-/// Returns the wavelet coefficients.
-pub fn decompose(signal: &[f64], basis: &WaveletBasis) -> Vec<f64> {
-    match basis {
-        WaveletBasis::Haar => {
-            // Placeholder: Haar decomposition
-            haar_transform(signal)
-        }
-        WaveletBasis::Daubechies(order) => {
-            // Placeholder: Daubechies decomposition
-            daubechies_transform(signal, *order)
-        }
-        WaveletBasis::Biorthogonal(a, s) => {
-            // Placeholder: Biorthogonal decomposition
-            biorthogonal_transform(signal, *a, *s)
-        }
-        WaveletBasis::Custom(name) => {
-            // Placeholder: Custom wavelet
-            custom_transform(signal, name)
-        }
-    }
-}
-*/
-
-/*
-pub fn haar_transform(signal: &[f64]) -> Vec<f64> {
-    let mut coeffs = Vec::new();
-    let mut i = 0;
-    while i + 1 < signal.len() {
-        let avg = (signal[i] + signal[i + 1]) / 2.0;
-        let diff = (signal[i] - signal[i + 1]) / 2.0;
-        coeffs.push(avg);
-        coeffs.push(diff);
-
-       i += 2;
-    }
-    coeffs
-}
-*/
-
-/// Apply a simple Daubechies-like moving-window transform as a pragmatic baseline.
-pub fn daubechies_transform(signal: &[f64], order: u8) -> Vec<f64> {
+/// Apply a centered moving average with the requested window order.
+pub fn moving_average_transform(signal: &[f64], order: u8) -> Vec<f64> {
     let window = order.max(2) as usize;
     let mut coeffs = Vec::new();
 
-    for i in 0..(signal.len().saturating_sub(window)) {
-        let slice = &signal[i..i + window];
+    for slice in signal.windows(window) {
         let weight = 1.0 / window as f64;
         let avg = slice.iter().map(|x| x * weight).sum::<f64>();
         coeffs.push(avg);
@@ -316,8 +323,14 @@ pub fn daubechies_transform(signal: &[f64], order: u8) -> Vec<f64> {
     coeffs
 }
 
-/// Apply a biorthogonal-style transform using symmetric analysis and synthesis windows.
-pub fn biorthogonal_transform(signal: &[f64], a: u8, s: u8) -> Vec<f64> {
+/// Compatibility alias for the historical, moving-average transform name.
+#[deprecated(note = "this is a moving average; use moving_average_transform")]
+pub fn daubechies_transform(signal: &[f64], order: u8) -> Vec<f64> {
+    moving_average_transform(signal, order)
+}
+
+/// Apply a paired analysis/synthesis moving-average filter.
+pub fn dual_window_average(signal: &[f64], a: u8, s: u8) -> Vec<f64> {
     let analysis_window = a.max(2) as usize;
     let synthesis_window = s.max(2) as usize;
     let mut coeffs = Vec::new();
@@ -337,14 +350,27 @@ pub fn biorthogonal_transform(signal: &[f64], a: u8, s: u8) -> Vec<f64> {
     coeffs
 }
 
-/// Apply a simple experimental transform selected by name.
-pub fn custom_transform(signal: &[f64], name: &str) -> Vec<f64> {
+/// Compatibility alias for the historical dual-window filter name.
+#[deprecated(note = "this is not a biorthogonal wavelet; use dual_window_average")]
+pub fn biorthogonal_transform(signal: &[f64], a: u8, s: u8) -> Vec<f64> {
+    dual_window_average(signal, a, s)
+}
+
+/// Apply a registered experimental transform, returning an error when absent.
+pub fn try_custom_transform(signal: &[f64], name: &str) -> Result<Vec<f64>, TransformError> {
     match name {
-        "identity" => signal.to_vec(),
-        "reverse" => signal.iter().rev().cloned().collect(),
-        "pulse" => signal.iter().map(|x| x.sin() * x).collect(),
-        _ => signal.to_vec(), // fallback
+        "identity" => Ok(signal.to_vec()),
+        "reverse" => Ok(signal.iter().rev().cloned().collect()),
+        "pulse" => Ok(signal.iter().map(|x| x.sin() * x).collect()),
+        _ => Err(TransformError::UnknownCustomTransform(name.to_owned())),
     }
+}
+
+/// Compatibility wrapper for custom transforms.
+///
+/// Prefer [`try_custom_transform`] so unknown names are reported.
+pub fn custom_transform(signal: &[f64], name: &str) -> Vec<f64> {
+    try_custom_transform(signal, name).unwrap_or_default()
 }
 
 /// Fuses decompositions using a resonance-weighted coefficient average.
@@ -405,8 +431,8 @@ impl WaveletFusionStrategy for ResonanceWeightedFusion {
     fn score_basis(basis: &WaveletBasis, signal: &[f64], context: &FusionContext) -> f64 {
         let coeffs = match basis {
             WaveletBasis::Haar => haar_transform(signal),
-            WaveletBasis::Daubechies(order) => daubechies_transform(signal, *order),
-            WaveletBasis::Biorthogonal(a, s) => biorthogonal_transform(signal, *a, *s),
+            WaveletBasis::Daubechies(order) => moving_average_transform(signal, *order),
+            WaveletBasis::Biorthogonal(a, s) => dual_window_average(signal, *a, *s),
             WaveletBasis::Custom(name) => custom_transform(signal, name),
         };
         let resonance = context.resonance_profile.as_ref();
@@ -414,7 +440,10 @@ impl WaveletFusionStrategy for ResonanceWeightedFusion {
             .iter()
             .enumerate()
             .map(|(i, c)| {
-                let r = resonance.map_or(1.0, |rp| rp[i]);
+                let r = resonance
+                    .and_then(|profile| profile.get(i))
+                    .copied()
+                    .unwrap_or(1.0);
                 r * c.abs()
             })
             .sum::<f64>()
@@ -440,20 +469,29 @@ impl<F: WaveletFusionStrategy> WaveletEngine<F> {
 
     /// Decompose a signal using all bases in the set.
     pub fn decompose_all(&self, signal: &[f64], level: usize) -> Vec<WaveletDecomposition> {
+        self.try_decompose_all(signal, level).unwrap_or_default()
+    }
+
+    /// Decompose a signal, reporting unknown custom transform names.
+    pub fn try_decompose_all(
+        &self,
+        signal: &[f64],
+        level: usize,
+    ) -> Result<Vec<WaveletDecomposition>, TransformError> {
         self.basis_set
             .iter()
-            .map(|basis| {
+            .map(|basis| -> Result<WaveletDecomposition, TransformError> {
                 let coeffs = match basis {
                     WaveletBasis::Haar => haar_transform(signal),
-                    WaveletBasis::Daubechies(order) => daubechies_transform(signal, *order),
-                    WaveletBasis::Biorthogonal(a, s) => biorthogonal_transform(signal, *a, *s),
-                    WaveletBasis::Custom(name) => custom_transform(signal, name),
+                    WaveletBasis::Daubechies(order) => moving_average_transform(signal, *order),
+                    WaveletBasis::Biorthogonal(a, s) => dual_window_average(signal, *a, *s),
+                    WaveletBasis::Custom(name) => try_custom_transform(signal, name)?,
                 };
-                WaveletDecomposition {
+                Ok(WaveletDecomposition {
                     basis: basis.clone(),
                     coefficients: coeffs,
                     level,
-                }
+                })
             })
             .collect()
     }
@@ -467,6 +505,17 @@ impl<F: WaveletFusionStrategy> WaveletEngine<F> {
     ) -> WaveletDecomposition {
         let decompositions = self.decompose_all(signal, level);
         F::fuse(&decompositions, context)
+    }
+
+    /// Decompose and fuse a signal, reporting unknown custom transform names.
+    pub fn try_fuse(
+        &self,
+        signal: &[f64],
+        context: &FusionContext,
+        level: usize,
+    ) -> Result<WaveletDecomposition, TransformError> {
+        let decompositions = self.try_decompose_all(signal, level)?;
+        Ok(F::fuse(&decompositions, context))
     }
 
     /// Score each basis for semantic fit.
@@ -501,40 +550,65 @@ pub struct WaveletTransformStruct {
 }
 
 impl WaveletTransformStruct {
-    /// Smooth a signal by repeatedly averaging pairs and thresholding residual detail.
+    /// Smooth a signal, returning the original samples when input is invalid.
+    ///
+    /// Prefer [`WaveletTransformStruct::try_smooth`] for explicit validation.
     pub fn smooth(&self, signal: &[f64]) -> Vec<f64> {
-        let mut data = signal.to_vec();
-        let mut temp = vec![0.0; data.len()];
+        self.try_smooth(signal).unwrap_or_else(|_| signal.to_vec())
+    }
+
+    /// Smooth a signal by repeatedly averaging pairs and thresholding residual detail.
+    pub fn try_smooth(&self, signal: &[f64]) -> Result<Vec<f64>, TransformError> {
+        if !self.threshold.is_finite() || self.threshold < 0.0 {
+            return Err(TransformError::InvalidThreshold);
+        }
+        if signal.iter().any(|sample| !sample.is_finite()) {
+            return Err(TransformError::InvalidSample);
+        }
+
+        let mut current = signal.to_vec();
+        let mut detail_levels = Vec::with_capacity(self.levels);
 
         for _ in 0..self.levels {
-            let mut i = 0;
-            while i + 1 < data.len() {
-                let avg = (data[i] + data[i + 1]) / 2.0;
-                let diff = (data[i] - data[i + 1]) / 2.0;
+            if current.is_empty() {
+                break;
+            }
 
-                temp[i / 2] = avg;
-                temp[data.len() / 2 + i / 2] = if diff.abs() > self.threshold {
-                    diff
+            let mut approximation = Vec::with_capacity(current.len().div_ceil(2));
+            let mut detail = Vec::with_capacity(current.len() / 2);
+            let (pairs, remainder) = current.as_chunks::<2>();
+            for pair in pairs {
+                let avg = (pair[0] + pair[1]) / 2.0;
+                let difference = (pair[0] - pair[1]) / 2.0;
+                approximation.push(avg);
+                detail.push(if difference.abs() >= self.threshold {
+                    difference
                 } else {
                     0.0
-                };
-                i += 2;
+                });
             }
-            data = temp.clone();
+            if let Some(trailing) = remainder.first() {
+                approximation.push(*trailing);
+            }
+
+            current = approximation;
+            detail_levels.push(detail);
         }
 
-        // Reconstruct smoothed signal
-        let mut recon = vec![0.0; signal.len()];
-        let mut i = 0;
-        while i + 1 < recon.len() {
-            let avg = data[i / 2];
-            let diff = data[recon.len() / 2 + i / 2];
-            recon[i] = avg + diff;
-            recon[i + 1] = avg - diff;
-            i += 2;
+        for detail in detail_levels.into_iter().rev() {
+            let mut reconstructed = Vec::with_capacity(current.len() + detail.len());
+            let detail_len = detail.len();
+            for (approximation, difference) in current[..detail_len].iter().zip(detail) {
+                reconstructed.push(approximation + difference);
+                reconstructed.push(approximation - difference);
+            }
+            if current.len() > detail_len {
+                reconstructed.extend_from_slice(&current[detail_len..]);
+            }
+            current = reconstructed;
         }
 
-        recon
+        Ok(current)
     }
 }
 

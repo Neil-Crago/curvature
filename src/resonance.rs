@@ -201,10 +201,10 @@ impl ResonanceField for GridField {
         let y = y.min(self.height.saturating_sub(1));
         let delta = influence.amplitude * 0.01;
 
-        if let Some(row) = self.coherence_map.get_mut(y) {
-            if let Some(cell) = row.get_mut(x) {
-                *cell += delta;
-            }
+        if let Some(row) = self.coherence_map.get_mut(y)
+            && let Some(cell) = row.get_mut(x)
+        {
+            *cell += delta;
         }
     }
 

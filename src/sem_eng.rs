@@ -5,18 +5,18 @@ use crate::resonance::{EntangleMap, LawSynthEngine, Position, Resonance, Resonan
 /// resonance fields, entanglement maps, and law synthesis.
 /// Defines the SemanticEngine struct and related visualizations.
 use coheron::beliefs::{GaussianBelief, Observation};
-use coheron::fusion::{BeliefFusion, FusionStrategy};
+use coheron::error::CoheronError;
+use coheron::fusion::FusionStrategy;
 use coheron::structs::ControlLaw;
 use coheron::traits::BeliefTensor;
 
 /// Combines belief fusion, resonance state, and entanglement synthesis.
-pub struct SemanticEngine<B, F, E, S, BF>
+pub struct SemanticEngine<B, F, E, S>
 where
     B: BeliefTensor,
     F: ResonanceField,
     E: EntangleMap,
     S: LawSynthEngine<B, F, E>,
-    BF: BeliefFusion<B>,
     F::Position: Copy,
 {
     /// Belief states tracked by the engine.
@@ -29,8 +29,6 @@ where
     pub entanglement: E,
     /// Synthesizer used to generate control laws.
     pub synthesizer: S,
-    /// Fusion mechanism for composite belief state.
-    pub belief_fusion: BF,
     /// Active field position.
     pub position: F::Position,
     /// Optional pulse-based coherence trigger.
@@ -39,25 +37,24 @@ where
     pub step: usize,
 }
 
-impl<B, F, E, S, BF> SemanticEngine<B, F, E, S, BF>
+impl<B, F, E, S> SemanticEngine<B, F, E, S>
 where
     B: BeliefTensor,
     B::Posterior: BeliefTensor, // Ensure Posterior also implements BeliefTensor
     F: ResonanceField<Position = Position, Resonance = Resonance>,
     E: EntangleMap,
     S: LawSynthEngine<B, F, E>,
-    BF: BeliefFusion<B>,
 {
     /// Advance the semantic engine by one simulation step.
-    pub fn step(&mut self) {
+    pub fn step(&mut self) -> Result<(), CoheronError> {
         // Update each belief individually
         for belief in &mut self.beliefs {
-            let obs = belief.observe();
-            belief.update(&obs);
+            let obs = belief.observe()?;
+            belief.update(&obs)?;
         }
 
         // Fuse beliefs into a composite posterior
-        let fused = self.fusion_strategy.fuse(&self.beliefs);
+        let fused = self.fusion_strategy.fuse(&self.beliefs)?;
 
         // Compute resonance and synthesize control
         let resonance = self.field.compute_resonance(&self.position);
@@ -70,23 +67,15 @@ where
         self.field.propagate(&self.position, &resonance);
 
         if let Some(belief) = self.beliefs.first()
-            && self.pulse.should_trigger(belief)
+            && self.pulse.should_trigger(belief)?
         {
             for belief in &mut self.beliefs {
-                self.pulse.trigger(belief, &mut self.entanglement);
+                self.pulse.trigger(belief, &mut self.entanglement)?;
             }
         }
 
-        println!(
-            "Step {:>2}: Pos ({:.2}, {:.2}), Fused Mean {:.2}, Resonance Amp {:.2}, Freq {:.2}",
-            self.step,
-            self.position.x,
-            self.position.y,
-            fused.mean(),
-            resonance.amplitude,
-            resonance.frequency
-        );
         self.step += 1; // Increment step counter
+        Ok(())
     }
 
     fn apply_control(&self, _law: &S::ControlLaw) -> F::Position {
@@ -165,29 +154,45 @@ impl BeliefTensor for SimpleBelief {
     type Observation = Observation;
     type Posterior = Self;
 
-    fn observe(&self) -> Self::Observation {
-        Observation {
+    fn validate(&self) -> Result<(), CoheronError> {
+        if !self.mean.is_finite() || !self.variance.is_finite() || self.variance <= 0.0 {
+            return Err(CoheronError::InvalidValue {
+                parameter: "belief",
+                value: self.mean,
+            });
+        }
+        Ok(())
+    }
+
+    fn observe(&self) -> Result<Self::Observation, CoheronError> {
+        self.validate()?;
+        Ok(Observation {
             signal: self.mean + 0.1 * rand::random::<f64>(), // noisy observation
             noise: 0.1,
-        }
+        })
     }
 
-    fn prior(&self) -> Self::Posterior {
-        self.clone()
+    fn prior(&self) -> Result<Self::Posterior, CoheronError> {
+        self.validate()?;
+        Ok(self.clone())
     }
 
-    fn update(&mut self, obs: &Self::Observation) {
+    fn update(&mut self, obs: &Self::Observation) -> Result<(), CoheronError> {
+        self.validate()?;
         let weighted = (self.mean + obs.signal) / 2.0;
         self.mean = weighted;
         self.variance *= 0.9; // gain confidence
+        self.validate()
     }
 
-    fn entropy(&self) -> f64 {
-        self.variance.ln()
+    fn entropy(&self) -> Result<f64, CoheronError> {
+        self.validate()?;
+        Ok(self.variance.ln())
     }
 
-    fn mean(&self) -> f64 {
-        self.mean
+    fn mean(&self) -> Result<f64, CoheronError> {
+        self.validate()?;
+        Ok(self.mean)
     }
 }
 
@@ -211,7 +216,7 @@ impl ResonanceField for Field {
     }
 
     fn propagate(&mut self, _position: &Self::Position, _influence: &Self::Resonance) {
-        // Placeholder: could update field state
+        // This minimal demonstration field is immutable.
     }
 
     fn signal(&self) -> &[f64] {

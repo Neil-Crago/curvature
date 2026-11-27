@@ -2,30 +2,31 @@
 /// Defines structures and methods for managing resonance graphs.
 /// This module is part of the curvature crate.
 /// A node in the resonance graph representing an observed semantic or field state.
-#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ResonanceNode {
     /// Stable node identifier.
-    id: usize,
+    pub id: usize,
     /// Local coherence value attached to the node.
-    coherence: f64,
+    pub coherence: f64,
     /// Phase associated with the node.
-    phase: f64,
+    pub phase: f64,
 }
 
 /// An edge connecting two resonance nodes in the graph.
-#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ResonanceEdge {
     /// Source node id.
-    from: usize,
+    pub from: usize,
     /// Destination node id.
-    to: usize,
+    pub to: usize,
     /// Edge amplitude or coupling strength.
-    amplitude: f64,
+    pub amplitude: f64,
     /// Oscillation frequency carried by the edge.
-    frequency: f64,
+    pub frequency: f64,
 }
 
 /// A lightweight graph structure for resonance-network analysis.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct GraphKernel {
     /// Nodes contained within the kernel.
     nodes: Vec<ResonanceNode>,
@@ -57,6 +58,11 @@ impl ResonanceEdge {
 }
 
 impl GraphKernel {
+    /// Create an empty resonance graph.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     /// Insert a node into the graph.
     pub fn add_node(&mut self, node: ResonanceNode) {
         self.nodes.push(node);
@@ -77,5 +83,15 @@ impl GraphKernel {
         self.edges
             .iter()
             .find(|edge| edge.from == from && edge.to == to)
+    }
+
+    /// Borrow all nodes in insertion order.
+    pub fn nodes(&self) -> &[ResonanceNode] {
+        &self.nodes
+    }
+
+    /// Borrow all directed edges in insertion order.
+    pub fn edges(&self) -> &[ResonanceEdge] {
+        &self.edges
     }
 }
